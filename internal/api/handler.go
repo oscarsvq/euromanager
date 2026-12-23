@@ -53,10 +53,11 @@ func HandleParse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		fileType   string
-		generation string
-		sigStatus  string
-		parsed     any
+		fileType      string
+		generation    string
+		sigStatus     string
+		parseWarnings []string
+		parsed        any
 	)
 
 	if data[0] == 0x76 {
@@ -72,6 +73,7 @@ func HandleParse(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sigStatus = res.Status()
+		parseWarnings = res.Warnings
 		parsed = vu
 	} else {
 		// Archivo de tarjeta de conductor
@@ -86,6 +88,7 @@ func HandleParse(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sigStatus = res.Status()
+		parseWarnings = res.Warnings
 		parsed = card
 	}
 
@@ -94,6 +97,7 @@ func HandleParse(w http.ResponseWriter, r *http.Request) {
 		FileType:              fileType,
 		Generation:            generation,
 		SignatureVerification: SigResult{Status: sigStatus},
+		ParseWarnings:         parseWarnings,
 		Data:                  parsed,
 	}
 

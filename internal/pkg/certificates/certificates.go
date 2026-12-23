@@ -171,7 +171,7 @@ func init() {
 	cert := decoder.CertificateSecondGen{
 		Certificate: contentsSecondGen,
 	}
-	err = cert.Decode()
+	err = cert.DecodeRoot()
 	if err != nil {
 		log.Fatalf("error: could not decode root pk: %v", err)
 	}

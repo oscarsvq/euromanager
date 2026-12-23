@@ -113,6 +113,7 @@ func VerifyTLV(data []byte, inter interface{}) (result *VerificationResult, err 
 				_, _, _, err := parseASN1Field(field, field.Type(), -1, 0, 0, int(size), 0, data[currentPos:currentPos+int(size)], nil, globalSizes)
 				if err != nil {
 					log.Printf("error: %v (ignored, skip ahead to next tag)", err)
+					res.noteWarning(fmt.Sprintf("tlv tag 0x%x skipped: %v", currentTag, err))
 				} else {
 					switch currentTag[2] {
 					case 0x00: // 1st gen
@@ -134,10 +135,12 @@ func VerifyTLV(data []byte, inter interface{}) (result *VerificationResult, err 
 				currentPos += int(size)
 			} else {
 				log.Printf("error: data missing, length: %v remaining data: %v", size, len(data[currentPos:]))
+				res.noteWarning(fmt.Sprintf("tlv truncated at tag 0x%x: expected %d bytes, got %d", currentTag, size, len(data[currentPos:])))
 				currentPos = len(data) // put pointer to the end
 			}
 		} else {
 			log.Printf("error: data missing, remaining data: %v", len(data[currentPos:]))
+			res.noteWarning(fmt.Sprintf("tlv header truncated at tag 0x%x: remaining %d bytes", currentTag, len(data[currentPos:])))
 			currentPos = len(data) // put pointer to the end
 		}
 	}
@@ -160,14 +163,15 @@ func VerifyTLV(data []byte, inter interface{}) (result *VerificationResult, err 
 			}
 		}
 	}
-	// FORENSE: el certificado de firma solo es de confianza si Decode() devuelve nil, lo que ahora
-	// EXIGE que la cadena valide hasta ERCA (firma del cert valida contra su CA y ventana de validez).
-	signCertificateFirstGenValid := false
-	if err := signCertificateFirstGen.Decode(); err == nil {
+	// FORENSE: el certificado de firma solo es de confianza si su cadena ya valido contra
+	// las raices ERCA embebidas durante SignCertificate{First,Second}Gen (en almacen local
+	// aislado por peticion). Si el llamante no devolvio DecodedCertificate, se reintenta Decode().
+	signCertificateFirstGenValid := signCertificateFirstGen.DecodedCertificate != nil
+	if !signCertificateFirstGenValid && signCertificateFirstGen.Decode() == nil && signCertificateFirstGen.DecodedCertificate != nil {
 		signCertificateFirstGenValid = true
 	}
-	signCertificateSecondGenValid := false
-	if err := signCertificateSecondGen.Decode(); err == nil {
+	signCertificateSecondGenValid := signCertificateSecondGen.DecodedCertificate != nil && signCertificateSecondGen.DecodedCertificate.Valid
+	if !signCertificateSecondGenValid && signCertificateSecondGen.Decode() == nil && signCertificateSecondGen.DecodedCertificate != nil && signCertificateSecondGen.DecodedCertificate.Valid {
 		signCertificateSecondGenValid = true
 	}
 	// second pass - signatures
@@ -267,10 +271,12 @@ func VerifyTLV(data []byte, inter interface{}) (result *VerificationResult, err 
 				currentPos += int(size)
 			} else {
 				log.Printf("error: data missing, length: %v remaining data: %v", size, len(data[currentPos:]))
+				res.noteWarning(fmt.Sprintf("tlv truncated at tag 0x%x: expected %d bytes, got %d", currentTag, size, len(data[currentPos:])))
 				currentPos = len(data) // put pointer to the end
 			}
 		} else {
 			log.Printf("error: data missing, remaining data: %v", len(data[currentPos:]))
+			res.noteWarning(fmt.Sprintf("tlv header truncated at tag 0x%x: remaining %d bytes", currentTag, len(data[currentPos:])))
 			currentPos = len(data) // put pointer to the end
 		}
 	}
@@ -426,10 +432,12 @@ func VerifyTV(data []byte, inter interface{}) (result *VerificationResult, err e
 				currentPos += actualSizeBytes
 			} else {
 				log.Printf("error: data missing, length: %v remaining data: %v", actualSizeBytes, len(data[currentPos:]))
+				res.noteWarning(fmt.Sprintf("tv truncated at tag 0x%x: expected %d bytes, got %d", currentTag, actualSizeBytes, len(data[currentPos:])))
 				currentPos = len(data) // put pointer to the end
 			}
 		} else {
 			log.Println("error: data missing or unknown tag")
+			res.noteWarning(fmt.Sprintf("tv stopped at unknown/truncated tag 0x%x (remaining %d bytes)", currentTag, len(data[currentPos:])))
 			currentPos = len(data) // put pointer to the end
 		}
 	}
@@ -455,14 +463,15 @@ func VerifyTV(data []byte, inter interface{}) (result *VerificationResult, err e
 			}
 		}
 	}
-	// FORENSE: el certificado de firma solo es de confianza si Decode() devuelve nil, lo que ahora
-	// EXIGE que la cadena valide hasta ERCA (firma del cert valida contra su CA y ventana de validez).
-	signCertificateFirstGenValid := false
-	if err := signCertificateFirstGen.Decode(); err == nil {
+	// FORENSE: el certificado de firma solo es de confianza si su cadena ya valido contra
+	// las raices ERCA embebidas durante SignCertificate{First,Second}Gen (en almacen local
+	// aislado por peticion). Si el llamante no devolvio DecodedCertificate, se reintenta Decode().
+	signCertificateFirstGenValid := signCertificateFirstGen.DecodedCertificate != nil
+	if !signCertificateFirstGenValid && signCertificateFirstGen.Decode() == nil && signCertificateFirstGen.DecodedCertificate != nil {
 		signCertificateFirstGenValid = true
 	}
-	signCertificateSecondGenValid := false
-	if err := signCertificateSecondGen.Decode(); err == nil {
+	signCertificateSecondGenValid := signCertificateSecondGen.DecodedCertificate != nil && signCertificateSecondGen.DecodedCertificate.Valid
+	if !signCertificateSecondGenValid && signCertificateSecondGen.Decode() == nil && signCertificateSecondGen.DecodedCertificate != nil && signCertificateSecondGen.DecodedCertificate.Valid {
 		signCertificateSecondGenValid = true
 	}
 	// verify the individual blocks in a second pass, since only now we know the certificate.

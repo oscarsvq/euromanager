@@ -131,48 +131,43 @@ type Card struct {
 }
 
 func (c *Card) SignCertificateFirstGen() CertificateFirstGen {
-	if err := c.MemberStateCertificateFirstGen.Decode(); err == nil {
-		if _, ok := PKsFirstGen[c.MemberStateCertificateFirstGen.DecodedCertificate.CertificateHolderReference]; !ok {
-			PKsFirstGen[c.MemberStateCertificateFirstGen.DecodedCertificate.CertificateHolderReference] = *c.MemberStateCertificateFirstGen.DecodedCertificate
+	// FORENSE/CONCURRENCIA: almacen local por peticion (nunca mutar PKsFirstGen global).
+	local := make(map[uint64]DecodedCertificateFirstGen)
+	if err := c.MemberStateCertificateFirstGen.DecodeWithStore(local); err == nil && c.MemberStateCertificateFirstGen.DecodedCertificate != nil {
+		chr := c.MemberStateCertificateFirstGen.DecodedCertificate.CertificateHolderReference
+		if _, ok := local[chr]; !ok {
+			local[chr] = *c.MemberStateCertificateFirstGen.DecodedCertificate
 		}
 	}
-	if err := c.CardCertificateFirstGen.Decode(); err == nil {
-		if _, ok := PKsFirstGen[c.CardCertificateFirstGen.DecodedCertificate.CertificateHolderReference]; !ok {
-			PKsFirstGen[c.CardCertificateFirstGen.DecodedCertificate.CertificateHolderReference] = *c.CardCertificateFirstGen.DecodedCertificate
+	if err := c.CardCertificateFirstGen.DecodeWithStore(local); err == nil && c.CardCertificateFirstGen.DecodedCertificate != nil {
+		chr := c.CardCertificateFirstGen.DecodedCertificate.CertificateHolderReference
+		if _, ok := local[chr]; !ok {
+			local[chr] = *c.CardCertificateFirstGen.DecodedCertificate
 		}
 	}
 	return c.CardCertificateFirstGen
 }
 
 func (c *Card) SignCertificateSecondGen() CertificateSecondGen {
-	// not quite sure about the order, does the link certificate require the ca certificate (as given in the data) or the other way around, or are those independent?
+	// FORENSE/CONCURRENCIA: almacen local por peticion sobre las raices ERCA embebidas
+	// (PKsSecondGen es solo-lectura tras init). Solo se admiten en el almacen local
+	// certificados cuya cadena ya haya validado criptograficamente hasta ERCA (.Valid == true).
+	local := make(map[uint64]DecodedCertificateSecondGen)
+	addIfValid := func(cert *CertificateSecondGen) {
+		if err := cert.DecodeWithStore(local); err == nil && cert.DecodedCertificate != nil && cert.DecodedCertificate.Valid {
+			chr := cert.DecodedCertificate.CertificateBody.CertificateHolderReference
+			if _, ok := local[chr]; !ok {
+				local[chr] = *cert.DecodedCertificate
+			}
+		}
+	}
 	// we try to decode ca first, then link, then ca again, just in case
-	if err := c.CACertificate.Decode(); err == nil {
-		if _, ok := PKsSecondGen[c.CACertificate.DecodedCertificate.CertificateBody.CertificateHolderReference]; !ok {
-			PKsSecondGen[c.CACertificate.DecodedCertificate.CertificateBody.CertificateHolderReference] = *c.CACertificate.DecodedCertificate
-		}
-	}
-	if err := c.LinkCertificateSecondGen.Decode(); err == nil {
-		if _, ok := PKsSecondGen[c.LinkCertificateSecondGen.DecodedCertificate.CertificateBody.CertificateHolderReference]; !ok {
-			PKsSecondGen[c.LinkCertificateSecondGen.DecodedCertificate.CertificateBody.CertificateHolderReference] = *c.LinkCertificateSecondGen.DecodedCertificate
-		}
-	}
-	if err := c.CACertificate.Decode(); err == nil {
-		if _, ok := PKsSecondGen[c.CACertificate.DecodedCertificate.CertificateBody.CertificateHolderReference]; !ok {
-			PKsSecondGen[c.CACertificate.DecodedCertificate.CertificateBody.CertificateHolderReference] = *c.CACertificate.DecodedCertificate
-		}
-	}
+	addIfValid(&c.CACertificate)
+	addIfValid(&c.LinkCertificateSecondGen)
+	addIfValid(&c.CACertificate)
 	// the mutual auth certification is probably not needed here, we try to decode it anyway
-	if err := c.CardMACertificate.Decode(); err == nil {
-		if _, ok := PKsSecondGen[c.CardMACertificate.DecodedCertificate.CertificateBody.CertificateHolderReference]; !ok {
-			PKsSecondGen[c.CardMACertificate.DecodedCertificate.CertificateBody.CertificateHolderReference] = *c.CardMACertificate.DecodedCertificate
-		}
-	}
-	if err := c.CardSignCertificate.Decode(); err == nil {
-		if _, ok := PKsSecondGen[c.CardSignCertificate.DecodedCertificate.CertificateBody.CertificateHolderReference]; !ok {
-			PKsSecondGen[c.CardSignCertificate.DecodedCertificate.CertificateBody.CertificateHolderReference] = *c.CardSignCertificate.DecodedCertificate
-		}
-	}
+	addIfValid(&c.CardMACertificate)
+	addIfValid(&c.CardSignCertificate)
 	return c.CardSignCertificate
 }
 
@@ -204,42 +199,41 @@ type Vu struct {
 }
 
 // SignCertificateFirstGen returns the CertificateFirstGen to verify the signature of the first generation blocks in the Vu data
-// it also decodes all known certificates and inserts them into the global certificate store PKsFirstGen
+// using an isolated per-call certificate store anchored to the read-only global PKsFirstGen.
 func (v *Vu) SignCertificateFirstGen() CertificateFirstGen {
+	local := make(map[uint64]DecodedCertificateFirstGen)
 	dc := CertificateFirstGen(v.VuOverviewFirstGen.MemberStateCertificate)
-	if err := dc.Decode(); err == nil {
-		if _, ok := PKsFirstGen[dc.DecodedCertificate.CertificateHolderReference]; !ok {
-			PKsFirstGen[dc.DecodedCertificate.CertificateHolderReference] = *dc.DecodedCertificate
+	if err := dc.DecodeWithStore(local); err == nil && dc.DecodedCertificate != nil {
+		chr := dc.DecodedCertificate.CertificateHolderReference
+		if _, ok := local[chr]; !ok {
+			local[chr] = *dc.DecodedCertificate
 		}
 	}
 	cert := CertificateFirstGen(v.VuOverviewFirstGen.VuCertificate)
-	if err := cert.Decode(); err == nil {
-		if _, ok := PKsFirstGen[cert.DecodedCertificate.CertificateHolderReference]; !ok {
-			PKsFirstGen[cert.DecodedCertificate.CertificateHolderReference] = *cert.DecodedCertificate
+	if err := cert.DecodeWithStore(local); err == nil && cert.DecodedCertificate != nil {
+		chr := cert.DecodedCertificate.CertificateHolderReference
+		if _, ok := local[chr]; !ok {
+			local[chr] = *cert.DecodedCertificate
 		}
 	}
 	return cert
 }
 
 // SignCertificateSecondGen returns the CertificateSecondGen to verify the signature of the second generation blocks in the Vu data
-// it also decodes all known certificates and inserts them into the global certificate store PKsSecondGen
+// using an isolated per-call certificate store anchored to the read-only global PKsSecondGen (embedded ERCA roots).
 func (v *Vu) SignCertificateSecondGen() CertificateSecondGen {
 	if len(v.VuOverviewSecondGen.VuCertificateRecordArray.Records) == 0 && len(v.VuOverviewSecondGenV2.VuCertificateRecordArray.Records) == 0 {
 		return CertificateSecondGen{}
 	}
+	local := make(map[uint64]DecodedCertificateSecondGen)
 	if len(v.VuOverviewSecondGen.MemberStateCertificateRecordArray.Records) > 0 {
 		// *SHOULD* be only one
 		for _, c := range v.VuOverviewSecondGen.MemberStateCertificateRecordArray.Records {
 			dc := CertificateSecondGen(c)
-			if err := dc.Decode(); err == nil {
-				// FORENSE: solo se inserta en el almacen de confianza si Decode() devolvio nil,
-				// lo que ahora EXIGE que la firma del certificado valide contra su CA (cadena
-				// hasta ERCA). Un certificado MS/CA incrustado en el archivo subido no se confia
-				// "a ojo": tiene que encadenar criptograficamente al ancla ERCA.
-				if dc.DecodedCertificate.Valid {
-					if _, ok := PKsSecondGen[dc.DecodedCertificate.CertificateBody.CertificateHolderReference]; !ok {
-						PKsSecondGen[dc.DecodedCertificate.CertificateBody.CertificateHolderReference] = *dc.DecodedCertificate
-					}
+			if err := dc.DecodeWithStore(local); err == nil && dc.DecodedCertificate != nil && dc.DecodedCertificate.Valid {
+				chr := dc.DecodedCertificate.CertificateBody.CertificateHolderReference
+				if _, ok := local[chr]; !ok {
+					local[chr] = *dc.DecodedCertificate
 				}
 			}
 		}
@@ -248,15 +242,10 @@ func (v *Vu) SignCertificateSecondGen() CertificateSecondGen {
 		// *SHOULD* be only one
 		for _, c := range v.VuOverviewSecondGenV2.MemberStateCertificateRecordArray.Records {
 			dc := CertificateSecondGen(c)
-			if err := dc.Decode(); err == nil {
-				// FORENSE: solo se inserta en el almacen de confianza si Decode() devolvio nil,
-				// lo que ahora EXIGE que la firma del certificado valide contra su CA (cadena
-				// hasta ERCA). Un certificado MS/CA incrustado en el archivo subido no se confia
-				// "a ojo": tiene que encadenar criptograficamente al ancla ERCA.
-				if dc.DecodedCertificate.Valid {
-					if _, ok := PKsSecondGen[dc.DecodedCertificate.CertificateBody.CertificateHolderReference]; !ok {
-						PKsSecondGen[dc.DecodedCertificate.CertificateBody.CertificateHolderReference] = *dc.DecodedCertificate
-					}
+			if err := dc.DecodeWithStore(local); err == nil && dc.DecodedCertificate != nil && dc.DecodedCertificate.Valid {
+				chr := dc.DecodedCertificate.CertificateBody.CertificateHolderReference
+				if _, ok := local[chr]; !ok {
+					local[chr] = *dc.DecodedCertificate
 				}
 			}
 		}
@@ -265,9 +254,10 @@ func (v *Vu) SignCertificateSecondGen() CertificateSecondGen {
 	for i, c := range v.VuOverviewSecondGen.VuCertificateRecordArray.Records {
 		// *SHOULD* be only one
 		dc := CertificateSecondGen(c)
-		if err := dc.Decode(); err == nil {
-			if _, ok := PKsSecondGen[dc.DecodedCertificate.CertificateBody.CertificateHolderReference]; !ok {
-				PKsSecondGen[dc.DecodedCertificate.CertificateBody.CertificateHolderReference] = *dc.DecodedCertificate
+		if err := dc.DecodeWithStore(local); err == nil && dc.DecodedCertificate != nil && dc.DecodedCertificate.Valid {
+			chr := dc.DecodedCertificate.CertificateBody.CertificateHolderReference
+			if _, ok := local[chr]; !ok {
+				local[chr] = *dc.DecodedCertificate
 			}
 		}
 		if i == 0 {
@@ -277,9 +267,10 @@ func (v *Vu) SignCertificateSecondGen() CertificateSecondGen {
 	for i, c := range v.VuOverviewSecondGenV2.VuCertificateRecordArray.Records {
 		// *SHOULD* be only one
 		dc := CertificateSecondGen(c)
-		if err := dc.Decode(); err == nil {
-			if _, ok := PKsSecondGen[dc.DecodedCertificate.CertificateBody.CertificateHolderReference]; !ok {
-				PKsSecondGen[dc.DecodedCertificate.CertificateBody.CertificateHolderReference] = *dc.DecodedCertificate
+		if err := dc.DecodeWithStore(local); err == nil && dc.DecodedCertificate != nil && dc.DecodedCertificate.Valid {
+			chr := dc.DecodedCertificate.CertificateBody.CertificateHolderReference
+			if _, ok := local[chr]; !ok {
+				local[chr] = *dc.DecodedCertificate
 			}
 		}
 		if i == 0 {
@@ -367,9 +358,10 @@ func (ov VuOverviewSecondGen) VerifySecondGen(cert CertificateSecondGen, data []
 		return false, fmt.Errorf("error: data too short: %d (expected > %d)", len(data), skipBegin+skipEnd)
 	}
 	signData := data[skipBegin : len(data)-skipEnd]
-	err := cert.Decode()
-	if err != nil {
-		return false, err
+	if cert.DecodedCertificate == nil || !cert.DecodedCertificate.Valid {
+		if err := cert.Decode(); err != nil {
+			return false, err
+		}
 	}
 	return signature.Verify(cert, signData)
 }
@@ -427,9 +419,10 @@ func (ov VuOverviewSecondGenV2) VerifySecondGen(cert CertificateSecondGen, data 
 		return false, fmt.Errorf("error: data too short: %d (expected > %d)", len(data), skipBegin+skipEnd)
 	}
 	signData := data[skipBegin : len(data)-skipEnd]
-	err := cert.Decode()
-	if err != nil {
-		return false, err
+	if cert.DecodedCertificate == nil || !cert.DecodedCertificate.Valid {
+		if err := cert.Decode(); err != nil {
+			return false, err
+		}
 	}
 	return signature.Verify(cert, signData)
 }
@@ -1594,6 +1587,10 @@ func (cert DecodedCertificateFirstGen) Perform(data []byte) []byte {
 }
 
 func (c *CertificateFirstGen) Decode() error {
+	return c.DecodeWithStore(nil)
+}
+
+func (c *CertificateFirstGen) DecodeWithStore(local map[uint64]DecodedCertificateFirstGen) error {
 	cert := new(DecodedCertificateFirstGen)
 	// expected data
 	// 0..127: sign
@@ -1604,7 +1601,11 @@ func (c *CertificateFirstGen) Decode() error {
 	var CARPrime uint64
 	buf := bytes.NewBuffer(data[186:194])
 	binary.Read(buf, binary.BigEndian, &CARPrime)
-	if ca, ok := PKsFirstGen[CARPrime]; ok {
+	ca, ok := local[CARPrime]
+	if !ok {
+		ca, ok = PKsFirstGen[CARPrime]
+	}
+	if ok {
 		SrPrime := ca.Perform(data[0:128])
 		// Sr' has the structure 6A || Cr' || H' || BC
 		if len(SrPrime) == 128 && SrPrime[0] == 0x6a && SrPrime[127] == 0xbc {
@@ -1690,6 +1691,9 @@ var (
 	// ErrCertOutOfValidity indica que el certificado esta fuera de su ventana de validez
 	// respecto a la hora de referencia del archivo. Mapea a "invalid".
 	ErrCertOutOfValidity = errors.New("certificate outside validity window")
+	// ErrCertUntrustedRoot indica que un certificado autofirmado (CHR == CAR) procede
+	// de un archivo externo y NO es una raiz ERCA embebida (RP-3 / S-2).
+	ErrCertUntrustedRoot = errors.New("self-signed certificate is not a trusted embedded ERCA root")
 )
 
 // VerificationReferenceTime, si es distinto de cero, es la hora de referencia del archivo
@@ -1763,7 +1767,25 @@ func dpToCurve(dp asn1.ObjectIdentifier) (int, elliptic.Curve, error) {
 	return hashBits, curve, nil
 }
 
+// Decode valida un certificado de 2a generacion contra las raices/CAs embebidas (solo lectura).
+// Nunca acepta certificados autofirmados provenientes de entrada no confiable.
 func (c *CertificateSecondGen) Decode() error {
+	return c.decode(nil, false)
+}
+
+// DecodeWithStore valida un certificado de 2a generacion usando un almacen local por peticion
+// respaldado por las raices/CAs embebidas en PKsSecondGen. Nunca acepta autofirmados.
+func (c *CertificateSecondGen) DecodeWithStore(local map[uint64]DecodedCertificateSecondGen) error {
+	return c.decode(local, false)
+}
+
+// DecodeRoot decodifica y autoverifica una raiz ERCA embebida en tiempo de inicializacion.
+// NO debe usarse nunca con certificados procedentes de archivos subidos por clientes.
+func (c *CertificateSecondGen) DecodeRoot() error {
+	return c.decode(nil, true)
+}
+
+func (c *CertificateSecondGen) decode(local map[uint64]DecodedCertificateSecondGen, allowSelfSignedRoot bool) error {
 	decodedCertificate := DecodedCertificateSecondGen{}
 	var asn1Cert asn1.RawValue
 	_, err := asn1.Unmarshal(c.Certificate, &asn1Cert)
@@ -1899,7 +1921,11 @@ func (c *CertificateSecondGen) Decode() error {
 
 	if decodedCertificate.CertificateBody.CertificateHolderReference != decodedCertificate.CertificateBody.CertificateAuthorityReference {
 		// only root certificates are self-signed, we have to look up the ca certificate
-		if caPK, ok := PKsSecondGen[decodedCertificate.CertificateBody.CertificateAuthorityReference]; ok {
+		caPK, ok := local[decodedCertificate.CertificateBody.CertificateAuthorityReference]
+		if !ok {
+			caPK, ok = PKsSecondGen[decodedCertificate.CertificateBody.CertificateAuthorityReference]
+		}
+		if ok {
 			hashBits, curve, err = dpToCurve(caPK.CertificateBody.PublicKey.DomainParameters)
 			if err != nil {
 				log.Printf("error: could not create ca curve: %v", err)
@@ -1916,6 +1942,14 @@ func (c *CertificateSecondGen) Decode() error {
 			log.Printf("warn: could not find ca pk %x, cannot verify", decodedCertificate.CertificateBody.CertificateAuthorityReference)
 			return ErrCertNoCA
 		}
+	} else if !allowSelfSignedRoot {
+		// FORENSE (RP-3 / S-2): un certificado autofirmado (CHR == CAR) que llega dentro de
+		// un fichero TGD NO puede autoproclamarse raiz de confianza. Solo las raices ERCA
+		// embebidas cargadas en init() mediante DecodeRoot() pueden ser autofirmadas.
+		decodedCertificate.Valid = false
+		c.DecodedCertificate = &decodedCertificate
+		log.Printf("warn: rejected untrusted self-signed cert %x from file input", decodedCertificate.CertificateBody.CertificateHolderReference)
+		return ErrCertUntrustedRoot
 	}
 
 	// restBody contains the signature
@@ -2979,7 +3013,7 @@ func (s *SignatureSecondGen) Decode(byteLen int) error {
 }
 
 func (s *SignatureSecondGen) Verify(cert CertificateSecondGen, data []byte) (bool, error) {
-	if cert.DecodedCertificate == nil {
+	if cert.DecodedCertificate == nil || !cert.DecodedCertificate.Valid {
 		if err := cert.Decode(); err != nil {
 			return false, err
 		}
