@@ -24,6 +24,9 @@ type VerificationResult struct {
 	Errored int // bloques que produjeron un error de cripto/parseo al verificar
 	// SignBlocks es el numero total de bloques firmados detectados (con tag de firma presente).
 	SignBlocks int
+	// Warnings recoge advertencias de parseo parcial (tags con error o datos truncados, D-11)
+	// para que la capa llamante no reciba un 200 silencioso cuando se omitio algun bloque.
+	Warnings []string
 }
 
 // note registra el desenlace de un bloque firmado.
@@ -31,6 +34,9 @@ func (r *VerificationResult) noteOK()      { r.SignBlocks++; r.OK++ }
 func (r *VerificationResult) noteInvalid() { r.SignBlocks++; r.Invalid++ }
 func (r *VerificationResult) noteNoCert()  { r.SignBlocks++; r.NoCert++ }
 func (r *VerificationResult) noteError()   { r.SignBlocks++; r.Errored++ }
+func (r *VerificationResult) noteWarning(msg string) {
+	r.Warnings = append(r.Warnings, msg)
+}
 
 // Status devuelve el estado forense agregado.
 // Prioridad (de mas grave a menos): error > invalid > no_cert > valid.
