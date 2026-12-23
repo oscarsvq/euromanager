@@ -6,6 +6,7 @@ type ParseResponse struct {
 	FileType              string    `json:"file_type"`
 	Generation            string    `json:"generation"`
 	SignatureVerification SigResult `json:"signature_verification"`
+	ParseWarnings         []string  `json:"parse_warnings,omitempty"`
 	Data                  any       `json:"data"`
 }
 
