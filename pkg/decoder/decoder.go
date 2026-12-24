@@ -1173,31 +1173,54 @@ func parseASN1Field(field reflect.Value, fieldType reflect.Type, size int, minSi
 		// log.Printf("in slice parse, size: %v", size)
 		elemType := fieldType.Elem()
 		if size > 0 {
-			// there is a prescribed size, so we use it
-			// log.Printf("create new fixed size slice, size: %v", size)
-			field.Set(reflect.MakeSlice(fieldType, size, size))
-			if elementSizeBytes == 0 {
+			if elementSizeBytes == 0 && sizeBytes > 0 {
 				elementSizeBytes = sizeBytes / size // size of a single element, if known (zero otherwise)
 			}
-			// log.Printf("current elementsizebytes: %v", elementSizeBytes)
-			// log.Printf("current data size: %v", len(data))
-			// log.Printf("actualSizeBytes: %v", actualSizeBytes)
+			// Proteccion contra OOM por contadores manipulados en el binario (auditoria §6):
+			// nunca reservar mas elementos de los que caben fisicamente en `data`, ni
+			// crecer por encima del limite de seguridad.
+			const maxSliceElements = 250000
+			minElemBytes := elementSizeBytes
+			if minElemBytes <= 0 {
+				minElemBytes = 1
+			}
+			maxPossible := len(data) / minElemBytes
+			if size > maxSliceElements || (maxPossible == 0 && size > 1024) || (maxPossible > 0 && size > maxPossible*4 && size > 1024) {
+				return 0, 0, 0, fmt.Errorf("slice size %d exceeds available data (%d bytes)", size, len(data))
+			}
+			initialCap := size
+			if initialCap > maxPossible {
+				initialCap = maxPossible
+			}
+			if initialCap > 4096 {
+				initialCap = 4096
+			}
+			sliceVal := reflect.MakeSlice(fieldType, 0, initialCap)
 			actualElementSizeBytes := 0
 			for i := 0; i < size && len(data) >= actualSizeBytes+elementSizeBytes; i++ {
+				if elementSizeBytes == 0 && actualSizeBytes >= len(data) {
+					break
+				}
 				elementData := data[actualSizeBytes:]
 				if elementSizeBytes > 0 {
 					elementData = data[actualSizeBytes : actualSizeBytes+elementSizeBytes]
 				}
-				_, actualElementSizeBytes, _, err = parseASN1Field(field.Index(i), elemType, -1, 0, 0, elementSizeBytes, 0, elementData, sizes, globalSizes)
+				elemVal := reflect.New(elemType).Elem()
+				_, actualElementSizeBytes, _, err = parseASN1Field(elemVal, elemType, -1, 0, 0, elementSizeBytes, 0, elementData, sizes, globalSizes)
 				if err != nil {
 					return 0, 0, 0, err
 				}
+				sliceVal = reflect.Append(sliceVal, elemVal)
 				if actualElementSizeBytes > 0 && elementSizeBytes == 0 {
 					elementSizeBytes = actualElementSizeBytes
 				}
+				if actualElementSizeBytes == 0 && elementSizeBytes == 0 {
+					break
+				}
 				actualSizeBytes += actualElementSizeBytes
 			}
-			actualSize = size
+			field.Set(sliceVal)
+			actualSize = sliceVal.Len()
 		} else {
 			// dynamic size, possibly min and max given
 			field.Set(reflect.MakeSlice(fieldType, 0, 0))
