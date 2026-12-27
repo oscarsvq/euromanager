@@ -105,19 +105,46 @@ func HandleParse(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp)
 }
 
-// detectVUGeneration detecta la generación del archivo VU por el segundo byte
+// detectVUGeneration detecta la generación del formato de transferencia de un
+// archivo VU por su cabecera 0x76 <TREP> (Anexo 1B / 1C).
+// Iterativo (sin recursión, acotado) para evitar desbordamiento de pila ante
+// cabeceras repetidas (Claude B4), y estricto en versiones DownloadInterfaceVersion
+// (Codex M3-R4: solo [0x01, 0x01] = gen2v2 y [0x01, 0x00] = gen2).
 func detectVUGeneration(data []byte) string {
-	if len(data) < 2 {
-		return "unknown"
+	for offset := 0; offset+1 < len(data); {
+		if data[offset] != 0x76 {
+			return "unknown"
+		}
+		trep := data[offset+1]
+		if trep == 0x00 {
+			if offset+3 < len(data) && data[offset+2] == 0x01 {
+				if data[offset+3] == 0x01 {
+					return "gen2v2"
+				}
+				if data[offset+3] == 0x00 {
+					return "gen2"
+				}
+			}
+			// Versión no reconocida: avanzamos 4 bytes para inspeccionar si existe un
+			// bloque 0x76 <TREP> posterior, o devolvemos "unknown".
+			if offset+5 < len(data) && data[offset+4] == 0x76 {
+				offset += 4
+				continue
+			}
+			return "unknown"
+		}
+		switch {
+		case trep >= 0x31 && trep <= 0x35:
+			return "gen2v2"
+		case trep >= 0x21 && trep <= 0x25:
+			return "gen2"
+		case trep >= 0x01 && trep <= 0x05:
+			return "gen1"
+		default:
+			return "unknown"
+		}
 	}
-	switch {
-	case data[1] >= 0x30:
-		return "gen2v2"
-	case data[1] >= 0x20:
-		return "gen2"
-	default:
-		return "gen1"
-	}
+	return "unknown"
 }
 
 // detectCardGeneration detecta la generación de tarjeta buscando tags gen2

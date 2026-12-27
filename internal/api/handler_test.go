@@ -189,3 +189,28 @@ func TestHealth(t *testing.T) {
 		t.Errorf("esperaba parser_version %q, obtuve %q", ParserVersion, resp["parser_version"])
 	}
 }
+
+func TestDetectVUGeneration(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"gen2v2 DownloadInterfaceVersion 01 01", []byte{0x76, 0x00, 0x01, 0x01}, "gen2v2"},
+		{"gen2 DownloadInterfaceVersion 01 00", []byte{0x76, 0x00, 0x01, 0x00}, "gen2"},
+		{"0x76 0x00 sin payload valido no cae en gen1", []byte{0x76, 0x00}, "unknown"},
+		{"0x76 0x00 0x01 0xFF version desconocida no se acepta como gen2v2", []byte{0x76, 0x00, 0x01, 0xFF}, "unknown"},
+		{"0x76 0x00 seguido de TREP gen2v2", []byte{0x76, 0x00, 0x00, 0x00, 0x76, 0x31}, "gen2v2"},
+		{"0x76 0x00 repetido iterativo no desborda pila", bytes.Repeat([]byte{0x76, 0x00, 0x00, 0x00}, 5000), "unknown"},
+		{"TREP gen2v2 0x31", []byte{0x76, 0x31}, "gen2v2"},
+		{"TREP gen2 0x21", []byte{0x76, 0x21}, "gen2"},
+		{"TREP gen1 0x01", []byte{0x76, 0x01}, "gen1"},
+		{"TREP desconocido no cae en gen1", []byte{0x76, 0x10}, "unknown"},
+		{"cabecera no VU", []byte{0x05, 0x01}, "unknown"},
+	}
+	for _, tc := range cases {
+		if got := detectVUGeneration(tc.data); got != tc.want {
+			t.Errorf("%s: detectVUGeneration(% x) = %q, esperaba %q", tc.name, tc.data, got, tc.want)
+		}
+	}
+}
