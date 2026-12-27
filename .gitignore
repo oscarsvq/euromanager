@@ -25,3 +25,10 @@ vendor/
 
 # build folder
 /build
+
+# Archivos de tacografo reales (contienen datos personales: nunca versionar)
+*.tgd
+*.TGD
+*.ddd
+*.DDD
+testdata/

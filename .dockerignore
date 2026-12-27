@@ -1,10 +1,5 @@
-# Contexto de build minimo.
-#
-# testdata/ contiene archivos de tacografo REALES, con datos personales de un
-# conductor identificado (nombre, jornada, posiciones GNSS). Son imprescindibles
-# para los tests, pero no pintan nada en una imagen de produccion ni deben
-# viajar al servicio de build remoto: la minimizacion de datos tambien aplica a
-# lo que se sube a un tercero para compilar.
+# Contexto de build minimo: los datos de pruebas locales nunca entran en la imagen
+# de produccion ni viajan al servicio de build remoto.
 testdata/
 
 # Historial y metadatos: la version se inyecta con --build-arg VERSION, asi que

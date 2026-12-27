@@ -12,7 +12,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync"
 	"testing"
 
@@ -41,31 +40,17 @@ func parseSigStatus(t *testing.T, data []byte) string {
 	return resp.SignatureVerification.Status
 }
 
-func mustRead(t *testing.T, name string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(testdataDir + name)
-	if err != nil {
-		t.Skipf("muestra no encontrada %s: %v", name, err)
-	}
-	return data
-}
-
-const (
-	cardSample = "C_E07118343G000000_E_20260412_2105.TGD"
-	vuSample   = "V_7118JST_E_20260416_1139.TGD"
-)
-
-// --- VERDADEROS POSITIVOS: las muestras reales deben verificar como "valid" ---
+// --- VERDADEROS POSITIVOS: las muestras reales locales deben verificar como "valid" ---
 // Estos blindan contra una sobre-correccion que invalide archivos legitimos.
 
 func TestSignature_GenuineCard_IsValid(t *testing.T) {
-	if got := parseSigStatus(t, mustRead(t, cardSample)); got != decoder.StatusValid {
+	if got := parseSigStatus(t, findLocalSampleTGD(t, "C_")); got != decoder.StatusValid {
 		t.Errorf("tarjeta genuina: esperaba %q, obtuve %q", decoder.StatusValid, got)
 	}
 }
 
 func TestSignature_GenuineVU_IsValid(t *testing.T) {
-	if got := parseSigStatus(t, mustRead(t, vuSample)); got != decoder.StatusValid {
+	if got := parseSigStatus(t, findLocalSampleTGD(t, "V_")); got != decoder.StatusValid {
 		t.Errorf("VU genuino: esperaba %q, obtuve %q", decoder.StatusValid, got)
 	}
 }
@@ -75,7 +60,7 @@ func TestSignature_GenuineVU_IsValid(t *testing.T) {
 
 // Manipular un byte dentro de un bloque de datos firmado debe romper la firma del bloque.
 func TestSignature_TamperedVUDataBlock_NotValid(t *testing.T) {
-	orig := mustRead(t, vuSample)
+	orig := findLocalSampleTGD(t, "V_")
 	c := make([]byte, len(orig))
 	copy(c, orig)
 	// offset profundo, dentro de la actividad/eventos del VU (region firmada)
@@ -90,7 +75,7 @@ func TestSignature_TamperedVUDataBlock_NotValid(t *testing.T) {
 }
 
 func TestSignature_TamperedCardDataBlock_NotValid(t *testing.T) {
-	orig := mustRead(t, cardSample)
+	orig := findLocalSampleTGD(t, "C_")
 	c := make([]byte, len(orig))
 	copy(c, orig)
 	c[50000] ^= 0xFF
@@ -103,7 +88,7 @@ func TestSignature_TamperedCardDataBlock_NotValid(t *testing.T) {
 // Manipular la firma del CERTIFICADO de firma del VU rompe la cadena hasta ERCA.
 // Antes del fix devolvia "valid" porque .Valid del certificado nunca se leia.
 func TestSignature_TamperedVUCertChain_NotValid(t *testing.T) {
-	orig := mustRead(t, vuSample)
+	orig := findLocalSampleTGD(t, "V_")
 	var vu decoder.Vu
 	if _, err := decoder.UnmarshalTV(orig, &vu); err != nil {
 		t.Fatalf("no se pudo parsear el VU de muestra: %v", err)
@@ -132,7 +117,7 @@ func TestSignature_TamperedVUCertChain_NotValid(t *testing.T) {
 
 // Manipular la firma del certificado de firma de la tarjeta (gen2) rompe su cadena.
 func TestSignature_TamperedCardCertChain_NotValid(t *testing.T) {
-	orig := mustRead(t, cardSample)
+	orig := findLocalSampleTGD(t, "C_")
 	var card decoder.Card
 	if _, err := decoder.UnmarshalTLV(orig, &card); err != nil {
 		t.Fatalf("no se pudo parsear la tarjeta de muestra: %v", err)
@@ -285,10 +270,51 @@ func TestSignature_ForgedSelfSignedRootGen2_Rejected(t *testing.T) {
 	}
 }
 
-// Verifica ausencia de data race bajo peticiones concurrentes sobre HandleParse (go test -race).
+// Verifica ausencia de data race bajo peticiones concurrentes sinteticas (corre siempre en CI).
+func TestSignature_ConcurrentParse_Synthetic_NoDataRace(t *testing.T) {
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate root key: %v", err)
+	}
+	cardKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate card key: %v", err)
+	}
+	forgedRootBytes := buildForgedGen2Cert(t, 0xCAFE000000000001, 0xCAFE000000000001, &rootKey.PublicKey, rootKey)
+	forgedCardBytes := buildForgedGen2Cert(t, 0xCAFE000000000001, 0xCAFE000000000002, &cardKey.PublicKey, rootKey)
+	dataPayload := make([]byte, 17)
+	dataSum := sha256.Sum256(dataPayload)
+	r, s, err := ecdsa.Sign(rand.Reader, cardKey, dataSum[:])
+	if err != nil {
+		t.Fatalf("ecdsa.Sign: %v", err)
+	}
+	dataSig := make([]byte, 64)
+	r.FillBytes(dataSig[:32])
+	s.FillBytes(dataSig[32:])
+
+	var synthCard []byte
+	synthCard = appendTLV(synthCard, [3]byte{0xC1, 0x08, 0x02}, forgedRootBytes)
+	synthCard = appendTLV(synthCard, [3]byte{0xC1, 0x01, 0x02}, forgedCardBytes)
+	synthCard = appendTLV(synthCard, [3]byte{0x05, 0x01, 0x02}, dataPayload)
+	synthCard = appendTLV(synthCard, [3]byte{0x05, 0x01, 0x03}, dataSig)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if got := parseSigStatus(t, synthCard); got == decoder.StatusValid {
+				t.Errorf("concurrencia sintetica: cadena autofirmada nunca puede salir valid")
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// Verifica ausencia de data race bajo peticiones concurrentes sobre muestras reales locales.
 func TestSignature_ConcurrentParse_NoDataRace(t *testing.T) {
-	cardData := mustRead(t, cardSample)
-	vuData := mustRead(t, vuSample)
+	cardData := findLocalSampleTGD(t, "C_")
+	vuData := findLocalSampleTGD(t, "V_")
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {

@@ -6,21 +6,52 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
 	// Importar certificados para que la verificación de firmas funcione
 	_ "github.com/traconiq/tachoparser/internal/pkg/certificates"
 )
 
-// testdataDir es la ruta relativa a los archivos de prueba desde internal/api/
-const testdataDir = "../../testdata/"
+// findLocalSampleTGD busca un archivo TGD de prueba local fuera del repositorio
+// público usando EUROTACHO_TEST_TGD_DIR (p. ej. validation/private/...).
+// Si la variable no está definida, el test hace Skip limpiamente en CI público.
+func findLocalSampleTGD(t *testing.T, prefix string) []byte {
+	t.Helper()
+	dir := strings.TrimSpace(os.Getenv("EUROTACHO_TEST_TGD_DIR"))
+	if dir == "" {
+		t.Skip("EUROTACHO_TEST_TGD_DIR no configurado: los tests con TGD reales solo se ejecutan en local privado")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Skipf("no se pudo leer EUROTACHO_TEST_TGD_DIR (%s): %v", dir, err)
+	}
+	var matches []string
+	upperPrefix := strings.ToUpper(prefix)
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		upper := strings.ToUpper(e.Name())
+		if strings.HasPrefix(upper, upperPrefix) && strings.HasSuffix(upper, ".TGD") {
+			matches = append(matches, filepath.Join(dir, e.Name()))
+		}
+	}
+	sort.Strings(matches)
+	if len(matches) == 0 {
+		t.Skipf("ningún archivo %s*.TGD encontrado en %s", prefix, dir)
+	}
+	data, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatalf("error leyendo muestra local %s: %v", matches[0], err)
+	}
+	return data
+}
 
 func TestParseDriverCard(t *testing.T) {
-	path := testdataDir + "C_E07118343G000000_E_20260412_2105.TGD"
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Skipf("archivo de tarjeta no encontrado en %s: %v", path, err)
-	}
+	data := findLocalSampleTGD(t, "C_")
 
 	req := httptest.NewRequest(http.MethodPost, "/parse", bytes.NewReader(data))
 	rec := httptest.NewRecorder()
@@ -50,11 +81,7 @@ func TestParseDriverCard(t *testing.T) {
 }
 
 func TestParseVehicleUnit(t *testing.T) {
-	path := testdataDir + "V_7118JST_E_20260416_1139.TGD"
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Skipf("archivo VU no encontrado en %s: %v", path, err)
-	}
+	data := findLocalSampleTGD(t, "V_")
 
 	req := httptest.NewRequest(http.MethodPost, "/parse", bytes.NewReader(data))
 	rec := httptest.NewRecorder()
