@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -147,20 +148,66 @@ func detectVUGeneration(data []byte) string {
 	return "unknown"
 }
 
-// detectCardGeneration detecta la generación de tarjeta buscando tags gen2
-// en los primeros 200 bytes (tercer byte del tag == 0x02)
+// detectCardGeneration detecta la generación de una tarjeta de conductor
+// recorriendo estrictamente la estructura TLV del archivo (2 bytes FID +
+// 1 byte tipo de generación/firma + 2 bytes longitud big-endian + payload),
+// sin inspeccionar jamás bytes arbitrarios del contenido ni de firmas (A-02).
+//
+// Criterios Anexo 1B / 1C (Reg. 2016/799 y 2021/1228):
+//   - "gen2v2": EF_Application_Identification Gen2 (0x0501, 0x02) con
+//     CardStructureVersion == [0x01, 0x01], o presencia de tags TLV exclusivos
+//     de Gen2v2 (0x0525..0x0529, 0x0530, 0x0540 con tipo 0x02/0x03).
+//   - "gen2": presencia de al menos un bloque TLV con tipo 0x02 o 0x03.
+//   - "gen1": únicamente bloques TLV con tipo 0x00 o 0x01.
+//   - "unknown": sin bloques TLV válidos (nunca se fabrica "gen1" por defecto).
 func detectCardGeneration(data []byte) string {
-	limit := 200
-	if len(data) < limit {
-		limit = len(data)
-	}
-	// Los tags de tarjeta tienen 3 bytes; si el tercero es 0x02 es gen2
-	for i := 0; i+2 < limit; i++ {
-		if data[i+2] == 0x02 {
-			return "gen2"
+	var hasGen1, hasGen2, hasGen2v2 bool
+
+	for pos := 0; pos+5 <= len(data); {
+		fid := binary.BigEndian.Uint16(data[pos : pos+2])
+		appendix := data[pos+2]
+		length := int(binary.BigEndian.Uint16(data[pos+3 : pos+5]))
+
+		if appendix > 0x03 {
+			break
 		}
+		payloadStart := pos + 5
+		if payloadStart+length > len(data) {
+			break
+		}
+		payload := data[payloadStart : payloadStart+length]
+
+		// Un bloque con longitud 0 no aporta evidencia estructural suficiente
+		// para acreditar generación (Council R2 M3).
+		if length > 0 {
+			switch appendix {
+			case 0x00, 0x01:
+				hasGen1 = true
+			case 0x02, 0x03:
+				hasGen2 = true
+				if appendix == 0x02 && fid == 0x0501 && length >= 3 && payload[1] == 0x01 && payload[2] == 0x01 {
+					hasGen2v2 = true
+				}
+				switch fid {
+				case 0x0525, 0x0526, 0x0527, 0x0528, 0x0529, 0x0530, 0x0540:
+					hasGen2v2 = true
+				}
+			}
+		}
+
+		pos = payloadStart + length
 	}
-	return "gen1"
+
+	switch {
+	case hasGen2v2:
+		return "gen2v2"
+	case hasGen2:
+		return "gen2"
+	case hasGen1:
+		return "gen1"
+	default:
+		return "unknown"
+	}
 }
 
 // writeError envía una respuesta de error JSON

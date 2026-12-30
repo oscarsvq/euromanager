@@ -214,3 +214,65 @@ func TestDetectVUGeneration(t *testing.T) {
 		}
 	}
 }
+
+func makeCardTLV(fid uint16, appendix byte, payload []byte) []byte {
+	out := make([]byte, 5+len(payload))
+	out[0] = byte(fid >> 8)
+	out[1] = byte(fid)
+	out[2] = appendix
+	out[3] = byte(len(payload) >> 8)
+	out[4] = byte(len(payload))
+	copy(out[5:], payload)
+	return out
+}
+
+func TestDetectCardGeneration(t *testing.T) {
+	// Caso negativo crítico (A-02): tarjeta Gen1 cuya firma RSA de 128 bytes
+	// contiene bytes 0x02 dentro de los primeros 200 bytes NO debe etiquetarse como gen2.
+	gen1With02InSig := append(
+		makeCardTLV(0x0002, 0x00, []byte{0x02, 0x02, 0x02, 0x02}),
+		makeCardTLV(0x0501, 0x01, bytes.Repeat([]byte{0x02}, 128))...,
+	)
+
+	// Tarjeta Gen2 cuya primera etiqueta Gen2 aparece DESPUÉS del byte 200
+	// (precedida por bloques Gen1 de compatibilidad hacia atrás).
+	gen2After200 := append(
+		makeCardTLV(0x0002, 0x00, bytes.Repeat([]byte{0xAA}, 250)),
+		makeCardTLV(0x0501, 0x02, []byte{0x01, 0x01, 0x00, 0x00})..., // CardStructureVersion 01 00 = gen2
+	)
+
+	// Tarjeta Gen2v2 detectada por CardStructureVersion [0x01, 0x01] en 0x050102.
+	gen2v2ByVersion := append(
+		makeCardTLV(0x0002, 0x00, bytes.Repeat([]byte{0x00}, 25)),
+		makeCardTLV(0x0501, 0x02, []byte{0x01, 0x01, 0x01, 0x00})...,
+	)
+
+	// Tarjeta Gen2v2 detectada por tag exclusivo Border_Crossings (0x052802).
+	gen2v2ByTag := append(
+		makeCardTLV(0x0501, 0x02, []byte{0x01, 0x01, 0x00, 0x00}),
+		makeCardTLV(0x0528, 0x02, []byte{0x00, 0x00})...,
+	)
+
+	cases := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"gen1 con bytes 0x02 en payload y firma dentro de primeros 200B", gen1With02InSig, "gen1"},
+		{"gen2 con primer tag 0x02 despues del byte 200", gen2After200, "gen2"},
+		{"gen2v2 por CardStructureVersion 01 01", gen2v2ByVersion, "gen2v2"},
+		{"gen2v2 por tag exclusivo 0x052802", gen2v2ByTag, "gen2v2"},
+		{"bloque vacio 0528020000 no acredita gen2v2", makeCardTLV(0x0528, 0x02, []byte{}), "unknown"},
+		{"CardStructureVersion futura 01 FF no se marca gen2v2", makeCardTLV(0x0501, 0x02, []byte{0x01, 0x01, 0xFF, 0x00}), "gen2"},
+		{"prefijo gen1 valido seguido de bloque gen2 truncado conserva gen1", append(makeCardTLV(0x0002, 0x00, []byte{0x01, 0x02}), 0x05, 0x01, 0x02, 0x00, 0x10, 0xAA), "gen1"},
+		{"buffer vacio devuelve unknown", []byte{}, "unknown"},
+		{"buffer truncado devuelve unknown", []byte{0x05, 0x01, 0x00, 0x00, 0x10, 0xAA}, "unknown"},
+		{"appendix invalido devuelve unknown", []byte{0x05, 0x01, 0x99, 0x00, 0x01, 0x00}, "unknown"},
+	}
+
+	for _, tc := range cases {
+		if got := detectCardGeneration(tc.data); got != tc.want {
+			t.Errorf("%s: detectCardGeneration = %q, esperaba %q", tc.name, got, tc.want)
+		}
+	}
+}
