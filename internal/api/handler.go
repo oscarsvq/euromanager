@@ -177,17 +177,21 @@ func detectCardGeneration(data []byte) string {
 		}
 		payload := data[payloadStart : payloadStart+length]
 
-		switch appendix {
-		case 0x00, 0x01:
-			hasGen1 = true
-		case 0x02, 0x03:
-			hasGen2 = true
-			if appendix == 0x02 && fid == 0x0501 && length >= 3 && payload[1] == 0x01 && payload[2] == 0x01 {
-				hasGen2v2 = true
-			}
-			switch fid {
-			case 0x0525, 0x0526, 0x0527, 0x0528, 0x0529, 0x0530, 0x0540:
-				hasGen2v2 = true
+		// Un bloque con longitud 0 no aporta evidencia estructural suficiente
+		// para acreditar generación (Council R2 M3).
+		if length > 0 {
+			switch appendix {
+			case 0x00, 0x01:
+				hasGen1 = true
+			case 0x02, 0x03:
+				hasGen2 = true
+				if appendix == 0x02 && fid == 0x0501 && length >= 3 && payload[1] == 0x01 && payload[2] == 0x01 {
+					hasGen2v2 = true
+				}
+				switch fid {
+				case 0x0525, 0x0526, 0x0527, 0x0528, 0x0529, 0x0530, 0x0540:
+					hasGen2v2 = true
+				}
 			}
 		}
 
